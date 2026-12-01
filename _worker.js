@@ -42,8 +42,8 @@ function ipLimitKey(ip) {
 const RL_COOLDOWN_SECS = 60;
 const RL_DAILY_LIMIT = 20;
 const RL_TIMEOUT_MS = 2000;
-function rlDate() {
-  return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+function rlDate(now = Date.now()) {
+  return new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10);
 }
 function rlWithTimeout(p, ms) {
   let t;
@@ -51,18 +51,19 @@ function rlWithTimeout(p, ms) {
 }
 const RL_BUSY = { ok: false, status: 503, msg: '服务繁忙，请稍后再试' };
 function rlDeny(now, last, used, limit = RL_DAILY_LIMIT, cooldownSecs = RL_COOLDOWN_SECS) {
+  const reset = Math.ceil((86400000 - ((now + 8 * 3600000) % 86400000)) / 1000);
+  if (used >= limit) return { ok: false, status: 429, retryAfter: reset, msg: '今日解析次数已用完（' + limit + ' 次），明天再来吧' };
   if (cooldownSecs > 0 && last && now - last < cooldownSecs * 1000) {
-    const wait = Math.ceil((cooldownSecs * 1000 - (now - last)) / 1000);
-    return { ok: false, status: 429, msg: '解析太频繁，请 ' + wait + ' 秒后再试' };
+    const wait = Math.min(reset, Math.ceil((last + cooldownSecs * 1000 - now) / 1000));
+    return { ok: false, status: 429, retryAfter: wait, msg: '解析太频繁，请 ' + wait + ' 秒后再试' };
   }
-  if (used >= limit) return { ok: false, status: 429, msg: '今日解析次数已用完（' + limit + ' 次），明天再来吧' };
   return null;
 }
 async function rateTake(env, site, rawIp, limit = RL_DAILY_LIMIT, cooldownSecs = RL_COOLDOWN_SECS) {
   const ip = ipLimitKey(rawIp);
   if (!ip) return RL_BUSY;
   const now = Date.now();
-  const k = site + ':' + ip + ':' + rlDate();
+  const k = site + ':' + ip + ':' + rlDate(now);
   const db = env && env.PARSE_DB;
   if (db && typeof db.prepare === 'function') {
     try {
@@ -72,7 +73,7 @@ async function rateTake(env, site, rawIp, limit = RL_DAILY_LIMIT, cooldownSecs =
       ).bind(k, now, now + 2 * 86400000, now - cooldownSecs * 1000, limit).first(), RL_TIMEOUT_MS);
       if (got) return { ok: true };
       const cur = await rlWithTimeout(db.prepare('SELECT n, last FROM rate_counter WHERE k = ?').bind(k).first(), RL_TIMEOUT_MS);
-      return rlDeny(now, Number(cur && cur.last) || 0, Number(cur && cur.n) || 0, limit, cooldownSecs) || { ok: false, status: 429, msg: '解析太频繁，请稍后再试' };
+      return rlDeny(now, Number(cur && cur.last) || 0, Number(cur && cur.n) || 0, limit, cooldownSecs) || { ok: false, status: 429, retryAfter: 1, msg: '解析太频繁，请稍后再试' };
     } catch (e) { return RL_BUSY; } // D1 挂了 / 超时：拒绝，不退回 KV
   }
   return RL_BUSY; // Missing D1 is a configuration failure, including public previews.
@@ -150,15 +151,17 @@ function json(data, status = 200) {
 }
 
 // Cloudflare Turnstile：secret 配了才校验，不配则跳过
-async function verifyTurnstile(token, secret, ip) {
+async function verifyTurnstile(token, secret, request) {
+  if (token.length > 2048) return false;
   try {
     const resp = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ secret, response: token, remoteip: ip || '' }),
+      body: new URLSearchParams({ secret, response: token, remoteip: request.headers.get('cf-connecting-ip') || '' }),
     });
+    if (!resp.ok) return false;
     const j = await resp.json();
-    return j && j.success === true;
+    return j?.success === true && j.hostname === new URL(request.url).hostname;
   } catch {
     return false;
   }
@@ -464,7 +467,7 @@ function quotaKeys(ip, device) {
 async function checkRate(env, ip, device) {
   // 原子频控（D1）：解析前占坑，并发打不穿，失败也算一次；设备号前端可改，不再作为依据
   const r = await rateTake(env, 'kuaishou', ip);
-  return r.ok ? { ok: true } : { ok: false, error: r.msg, status: r.status };
+  return r.ok ? { ok: true } : { ok: false, error: r.msg, status: r.status, retryAfter: r.retryAfter };
 }
 async function markParse(env, request, ip, device) {
   const kv = env.FEEDBACK_KV;
@@ -573,31 +576,30 @@ async function handleParse(request, env) {
   if (!secret && !turnstileDisabled(env)) return json({ ok: false, error: '人机验证未配置，暂停解析' }, 503);
   if (secret) {
     if (!tsToken) return json({ ok: false, error: '请先完成人机验证' }, 400);
-    if (!(await verifyTurnstile(tsToken, secret, ip)))
+    if (!(await verifyTurnstile(tsToken, secret, request)))
       return json({ ok: false, error: '人机验证未通过，请重试' }, 403);
   }
 
   const rate = await checkRate(env, ip, device);
-  if (!rate.ok) return json({ ok: false, error: rate.error }, rate.status || 503);
+  if (!rate.ok) {
+    const response = json({ ok: false, error: rate.error }, rate.status || 503);
+    if (rate.retryAfter) response.headers.set('Retry-After', String(rate.retryAfter));
+    return response;
+  }
   plPass(request); // 人机验证 + 频控都过了：这次解析才记进 D1 parse_log
 
   const apiKey = (env.REDFOX_API_KEY || '').trim();
   let result = null;
-  let redfoxErr = null;
   if (apiKey) {
     try {
       result = await parseViaRedFox(shareText, apiKey);
-    } catch (e) {
-      redfoxErr = e;
-    }
+    } catch { /* 继续使用网页解析 */ }
   }
   if (!result) {
     try {
       result = await parseViaScrape(shareText);
-    } catch (e) {
-      const msg =
-        (redfoxErr && redfoxErr.message) || e.message || '解析失败，请稍后重试';
-      return json({ ok: false, error: msg }, 502);
+    } catch {
+      return json({ ok: false, error: '解析失败，请检查分享链接或稍后重试' }, 502);
     }
   }
   await markParse(env, request, ip, device);
@@ -718,7 +720,7 @@ async function handleFeedback(request, env) {
   const ip = clientIp(request);
   if (secret) {
     if (!tsToken) return json({ ok: false, error: '请先完成人机验证' }, 400);
-    if (!(await verifyTurnstile(tsToken, secret, ip))) return json({ ok: false, error: '人机验证未通过，请重试' }, 403);
+    if (!(await verifyTurnstile(tsToken, secret, request))) return json({ ok: false, error: '人机验证未通过，请重试' }, 403);
   }
   const kv = env.FEEDBACK_KV;
   const cdKey = ip ? 'cool_kuaishou_' + ipLimitKey(ip) : device ? 'cd_feedback_' + device : '';
