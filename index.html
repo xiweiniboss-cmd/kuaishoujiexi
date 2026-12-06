@@ -193,12 +193,10 @@ function jxParseHeaders(h) {
 
   <footer>
     本站仅供个人学习与收藏使用，视频版权归原作者所有，请勿用于商业用途。<br>
-    遇到问题，点右下角的反馈按钮。按钮可以按住拖动。<br>
+    遇到问题，点右下角的可露希尔桌宠在线反馈（可按住拖动）。<br>
   <br><span class="jx-privacy">为防滥用，本站会记录解析链接、IP、归属地和设备标识与特征，保留 30 天。</span><br><button type="button" id="rightsComplaint">版权投诉</button>
-    <details><summary>隐私说明</summary><p>服务器使用设备 ID 和根据浏览器及屏幕特征生成的指纹来限制滥用。清空历史仅删除本浏览器保存的解析历史。如需查询或申请删除服务器记录，请通过本站反馈提供站点、解析时间和回复方式。</p></details></footer>
+    <details><summary>隐私说明</summary><p>服务器使用设备 ID 和根据浏览器及屏幕特征生成的指纹来限制滥用。清空历史仅删除本浏览器保存的解析历史。如需查询或申请删除服务器记录，请点击右下角可露希尔桌宠发起在线反馈并告知站点、解析时间。</p></details></footer>
 </div>
-
-<button class="fb-fab" id="fbFab" type="button" aria-label="意见反馈" title="意见反馈"><span class="fb-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M8 10h8"/><path d="M8 13.5h5"/></svg></span><span class="fb-label">反馈</span></button>
 
 <!-- 下载提示框 -->
 <div class="mask" id="sheetMask"></div>
@@ -216,44 +214,6 @@ function jxParseHeaders(h) {
   <div class="prog-txt"><span id="progState">正在准备……</span><span id="progPct"></span></div>
   <button class="btn" id="btnSave" type="button" disabled>下载中……</button>
   <p class="hint sheet-fallback">保存不了？<a href="#" id="sheetOpenLink">点此打开视频</a>，长按画面即可保存到相册</p>
-</div>
-
-<!-- 反馈 -->
-<div class="mask fb-mask" id="fbMask">
-  <div class="fb-box" role="dialog" aria-modal="true" aria-labelledby="fbTitle">
-    <div class="fb-grab" aria-hidden="true"></div>
-    <div class="fb-head">
-      <div>
-        <div class="fb-kicker">只发给站长，不会公开</div>
-        <h3 id="fbTitle">问题反馈</h3>
-      </div>
-      <button type="button" class="fb-x" id="fbCancel" aria-label="关闭">×</button>
-    </div>
-    <p class="fb-lead">解析失败、下不下来、结果不对，说一下发生了什么就行。这站暂时不能传截图，把链接和报错写在下面。</p>
-    <div class="fb-chips" id="fbChips" role="group" aria-label="问题类型">
-      <button type="button" class="fb-chip" data-chip="解析失败">解析失败</button>
-      <button type="button" class="fb-chip" data-chip="下载失败">下载失败</button>
-      <button type="button" class="fb-chip" data-chip="还有水印">还有水印</button>
-      <button type="button" class="fb-chip" data-chip="视频有问题">视频有问题</button>
-      <button type="button" class="fb-chip" data-chip="版权投诉">版权投诉</button>
-      <button type="button" class="fb-chip" data-chip="其他">其他</button>
-    </div>
-    <p class="fb-note" id="rightsHelp" hidden>请填写原作品链接、你与作品的权利关系、涉及内容，并留下回复方式。本表单将投诉提交至快手解析站。</p>
-    <label class="fb-field">
-      <span>怎么回事</span>
-      <textarea id="fbText" maxlength="2000" placeholder="例如：这条链接解析出来是空白，或者下载保存没反应。链接也可以直接贴在这里。"></textarea>
-      <em class="fb-count" id="fbCount">0 / 2000</em>
-    </label>
-    <label class="fb-field">
-      <span>怎么联系你 <i>可选</i></span>
-      <input id="fbContact" maxlength="120" placeholder="邮箱或社交账号" autocomplete="off">
-    </label>
-    <p class="fb-note" id="fbLinkNote" hidden>输入框里的链接会一起提交，方便对照是哪一条。</p>
-    <div id="fbTsBox" style="display:none;margin:8px 0"></div>
-    <div class="fb-actions">
-      <button type="button" class="btn-ok" id="fbSubmit">提交反馈</button>
-    </div>
-  </div>
 </div>
 
 <div id="toast"></div>
@@ -365,7 +325,6 @@ var JxTs = (function(){
   return { siteKey: siteKey, script: script, make: make };
 })();
 const JxTsParse = JxTs.make('tsBox');
-const JxTsFb = JxTs.make('fbTsBox');
 
 /* ============ 配额 ============ */
 async function refreshQuota() {
@@ -588,116 +547,6 @@ $('btnSave').addEventListener('click', async () => {
 
 /* 图集图片：走同一个下载弹层 */
 function downloadMedia(url, filename, cover) { openSheet(url, filename, cover); }
-
-/* ============ 可拖动反馈悬浮按钮（点按开反馈，拖动换位置，松手自动贴边，位置会记住） ============ */
-(function initFab() {
-  const fab = $('fbFab');
-  const KEY = 'ks_fab_pos';
-  const clampPos = (x, y) => {
-    const w = fab.offsetWidth || 96, h = fab.offsetHeight || 40;
-    return {
-      x: Math.min(Math.max(8, x), window.innerWidth - w - 8),
-      y: Math.min(Math.max(8, y), window.innerHeight - h - 8),
-    };
-  };
-  try {
-    const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
-    if (saved && typeof saved.x === 'number' && typeof saved.y === 'number') {
-      const p = clampPos(saved.x, saved.y);
-      fab.style.left = p.x + 'px'; fab.style.top = p.y + 'px';
-      fab.style.right = 'auto'; fab.style.bottom = 'auto';
-    }
-  } catch {}
-  let sx = 0, sy = 0, ox = 0, oy = 0, moved = false, dragging = false;
-  fab.addEventListener('pointerdown', (e) => {
-    dragging = true; moved = false;
-    const r = fab.getBoundingClientRect();
-    ox = r.left; oy = r.top; sx = e.clientX; sy = e.clientY;
-    try { fab.setPointerCapture(e.pointerId); } catch {}
-  });
-  fab.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
-    const dx = e.clientX - sx, dy = e.clientY - sy;
-    if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
-    if (!moved) return;
-    const p = clampPos(ox + dx, oy + dy);
-    fab.style.left = p.x + 'px'; fab.style.top = p.y + 'px';
-    fab.style.right = 'auto'; fab.style.bottom = 'auto';
-  });
-  const end = () => {
-    if (!dragging) return;
-    dragging = false;
-    if (!moved) { window.fbOpen(); return; }
-    const r = fab.getBoundingClientRect();
-    const x = r.left + r.width / 2 < window.innerWidth / 2 ? 10 : window.innerWidth - r.width - 10;
-    fab.style.transition = 'left .25s ease';
-    fab.style.left = x + 'px';
-    setTimeout(() => { fab.style.transition = ''; }, 280);
-    try { localStorage.setItem(KEY, JSON.stringify({ x, y: r.top })); } catch {}
-  };
-  fab.addEventListener('pointerup', end);
-  fab.addEventListener('pointercancel', end);
-})();
-
-/* ============ 反馈 ============ */
-let fbKind = '';
-function fbSyncCount(){ $('fbCount').textContent = $('fbText').value.length + ' / 2000'; }
-function fbLinkNote(){
-  const raw = ($('urlInput').value || '').trim();
-  $('fbLinkNote').hidden = !/https?:\/\//i.test(raw);
-}
-function fbClose(){
-  $('fbMask').classList.remove('show');
-  document.body.style.overflow = '';
-}
-window.fbOpen = function(){
-  fbLinkNote();
-  fbSyncCount();
-  $('fbMask').classList.add('show');
-  document.body.style.overflow = 'hidden';
-  setTimeout(() => $('fbText').focus(), 40);
-};
-$('fbCancel').addEventListener('click', fbClose);
-$('fbMask').addEventListener('click', (e) => { if (e.target === $('fbMask')) fbClose(); });
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && $('fbMask').classList.contains('show')) fbClose();
-});
-$('fbText').addEventListener('input', fbSyncCount);
-$('fbChips').addEventListener('click', (e) => {
-  const b = e.target.closest && e.target.closest('.fb-chip');
-  if (!b) return;
-  const v = b.getAttribute('data-chip');
-  fbKind = fbKind === v ? '' : v;
-  document.querySelectorAll('.fb-chip').forEach((x) => x.classList.toggle('on', x.getAttribute('data-chip') === fbKind));
-});
-$('fbSubmit').addEventListener('click', async () => {
-  let message = $('fbText').value.trim();
-  if (!message && !fbKind) { toast('先写一下遇到了什么，或选一个问题类型', 'err'); $('fbText').focus(); return; }
-  if (!message) message = '（未写具体描述）';
-  // 问题类型和当前输入的链接单独提交（kind / link），不再拼进内容被截断
-  const raw = ($('urlInput').value || '').trim();
-  const link = /https?:\/\//i.test(raw) ? raw.slice(0, 800) : '';
-  const btn = $('fbSubmit');
-  btn.disabled = true; btn.textContent = '提交中……';
-  try {
-    const tsToken = await JxTsFb.token();
-    JxTsFb.used();
-    const resp = await fetch('/api/feedback', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, kind: fbKind, link, contact: $('fbContact').value.trim(), device: deviceId, page: location.href, tsToken }),
-    });
-    const j = await resp.json().catch(() => null);
-    if (!j || !j.ok) throw new Error((j && j.error) || ('服务器出错（HTTP ' + resp.status + '），请稍后重试'));
-    $('fbText').value = ''; $('fbContact').value = '';
-    fbKind = '';
-    document.querySelectorAll('.fb-chip').forEach((x) => x.classList.remove('on'));
-    fbSyncCount();
-    fbClose();
-    toast('反馈已收到，谢谢', 'ok');
-  } catch (e) { toast(e.message || '提交失败，请稍后重试', 'err'); }
-  finally { btn.disabled = false; btn.textContent = '提交反馈'; }
-});
 </script>
 <script>
 /* ===== 历史解析（localStorage，各站独立 key；只存 原链接/标题/封面/时间） ===== */
@@ -973,34 +822,6 @@ window.showOriginalWork = function (source, data) {
 })();
 </script>
 
-<script>
-(function () {
-  var chips = document.getElementById('fbChips');
-  var complaint = chips.querySelector('[data-chip="版权投诉"]');
-  var help = document.getElementById('rightsHelp');
-  var message = document.getElementById('fbText');
-  var contact = document.getElementById('fbContact');
-  function sync() { help.hidden = !complaint.classList.contains('on'); }
-  new MutationObserver(sync).observe(complaint, { attributes: true, attributeFilter: ['class'] });
-  function openComplaint() {
-    window.fbOpen();
-    if (!complaint.classList.contains('on')) complaint.click();
-    sync();
-    message.focus();
-  }
-  document.getElementById('rightsComplaint').addEventListener('click', openComplaint);
-  document.getElementById('fbSubmit').addEventListener('click', function (event) {
-    if (!complaint.classList.contains('on')) return;
-    var missing = !message.value.trim() ? message : !contact.value.trim() ? contact : null;
-    if (missing) {
-      event.stopImmediatePropagation();
-      missing.setCustomValidity(missing === message ? '请填写原作品链接和权利说明。' : '请填写回复方式。');
-      missing.reportValidity();
-      missing.setCustomValidity('');
-    }
-  }, true);
-  if (new URLSearchParams(location.search).get('feedback') === 'copyright') openComplaint();
-})();
-</script>
+<script src="/pet-chat.js" data-site="kuaishou" data-input="urlInput"></script>
 </body>
 </html>
