@@ -1226,7 +1226,7 @@ footer a:hover { color: var(--jx-secondary); }
   background: rgba(0, 0, 0, 0.56);
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--jx-fast) linear;
+  transition: opacity 220ms ease-out;
 }
 
 .mask.show {
@@ -1431,8 +1431,9 @@ footer a:hover { color: var(--jx-secondary); }
   border-bottom: 0;
   border-radius: var(--jx-radius-panel) var(--jx-radius-panel) 0 0;
   padding: 8px var(--jx-space-5) calc(var(--jx-space-4) + env(safe-area-inset-bottom, 0px));
-  transform: translateY(105%);
-  transition: transform 200ms var(--jx-ease);
+  transform: translateY(calc(100% + 32px));
+  transition: transform 320ms var(--jx-ease);
+  will-change: transform;
 }
 
 .mask.show .fb-box { transform: none; }
