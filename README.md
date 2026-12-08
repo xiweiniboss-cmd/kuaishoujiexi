@@ -15,4 +15,4 @@
 ## Cloudflare Pages 部署要点
 - 框架预设选 None / 静态，构建命令留空，输出目录为根目录
 - 环境变量：`REDFOX_API_KEY`（建议配）；可选 `TURNSTILE_SECRET_KEY`
-- 可选绑定：KV 命名空间绑为 `FEEDBACK_KV`（与其他站共用同一个 KV 即可，启用反馈+每设备 60 秒冷却+每日 20 次额度）
+- 可选绑定：KV 命名空间绑为 `FEEDBACK_KV`（可与其他站共用，用于反馈和统计）。解析额度由 D1 的 `PARSE_DB` 按网络计数，北京时间每日 30 次成功解析，尝试间隔 60 秒。
