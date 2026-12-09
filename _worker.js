@@ -5,7 +5,7 @@
 // 需要环境变量 REDFOX_API_KEY（与其他解析站共用同一个 key）
 // 反馈/限流（可选）：KV 绑定 FEEDBACK_KV，与其他站共用；未绑定时自动跳过
 // 人机验证（可选）：TURNSTILE_SITE_KEY（公开，经 /api/turnstile-key 下发）+ TURNSTILE_SECRET_KEY（保密），配了 secret 才校验；
-//   没配时只按 IP 冷却 60 秒 + 每天 20 次（IP 和设备各算一份）
+//   没配时只按 IP 冷却 60 秒 + 每天 30 次成功解析
 
 const REDFOX_BASE = 'https://redfox.hk';
 const UA_MOBILE =
@@ -115,9 +115,6 @@ function turnstileDisabled(env) {
 }
 // ================= 原子频控 end =================
 
-function clientIpKey(request) {
-  return ipLimitKey(request.headers.get('cf-connecting-ip') || '');
-}
 
 // CORS：只给本站来源回显 Origin（同源、站点 pages.dev 域名及其预览子域、环境变量 ALLOWED_ORIGINS 里的自定义域名）
 const SITE_ORIGINS = ["https://kuaishoujiexi.pages.dev"];
@@ -465,24 +462,14 @@ async function parseViaScrape(shareText) {
 }
 
 // ---------- 频控 / 配额（KV 可选） ----------
-// 以 IP 为准（cf-connecting-ip，前端改不了），设备号只作为附加维度：
+// 以 IP 为准（cf-connecting-ip，前端改不了）：
 //   - 冷却：同一 IP 60 秒内只能成功解析一次
-//   - 日限额：同一 IP 每天 20 次；带了设备号时该设备也各算 20 次（两者任一用完就拦）
+//   - 日限额：每天 30 次成功解析，只按 IP 算
 // 键名都带 kuaishou 前缀，不和其他站共用（以前各站共用 pcool_<IP> 会互相误伤）
-const PARSE_COOLDOWN_SECS = 60;
-function todayStr() {
-  return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-}
 function clientIp(request) {
   return request.headers.get('cf-connecting-ip') || '';
 }
 // 所有按 IP 的限流键都用 ipLimitKey：IPv6 按 /64 归一，换地址后 64 位拿不到新配额
-function quotaKeys(ip, device) {
-  const keys = [];
-  if (ip) keys.push('dlimit_kuaishou_ip_' + ipLimitKey(ip) + '_' + todayStr());
-  if (device) keys.push('quota_kuaishou_' + todayStr() + '_' + device);
-  return keys;
-}
 async function markParse(env, request, ip, device) {
   const kv = env.FEEDBACK_KV;
   if (!kv) return;
@@ -710,71 +697,6 @@ async function handleDl(request) {
   }
 }
 
-// ---------- 反馈（与其他站共用 FEEDBACK_KV，键名 fb_<id>，字段与其他站一致，统一后台 /admin 可见） ----------
-async function handleFeedback(request, env) {
-  if (!env.FEEDBACK_KV) return json({ ok: false, error: '反馈功能暂未启用' }, 500);
-  let message = '',
-    contact = '',
-    device = '',
-    page = '',
-    kind = '',
-    link = '',
-    tsToken = '';
-  try {
-    const body = await request.json();
-    message = String(body.message || '').trim();
-    // 问题类型、当前输入的链接单独存（以前拼进 message 再截到 2000 字，链接会被悄悄截掉）
-    kind = String(body.kind || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 20);
-    link = String(body.link || '').trim().slice(0, 800);
-    contact = String(body.contact || '').trim().slice(0, 120);
-    device = String(body.device || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
-    page = String(body.page || '').slice(0, 200);
-    tsToken = String(body.tsToken || body['cf-turnstile-response'] || '');
-  } catch {}
-  if (!message && kind) message = '（未写具体描述）';
-  if (!message) return json({ ok: false, error: '请先写点内容再提交' }, 400);
-  // 2000 字只算用户自己写的内容；旧前端把类型和链接拼进 message，没带 kind/link 时放宽到 3000
-  if (message.length > (kind || link ? 2000 : 3000)) return json({ ok: false, error: '内容太长，请精简到 2000 字以内' }, 400);
-  const secret = (env.TURNSTILE_SECRET_KEY || '').trim();
-  const ip = clientIp(request);
-  if (secret) {
-    if (!tsToken) return json({ ok: false, error: '请先完成人机验证' }, 400);
-    if (!(await verifyTurnstile(tsToken, secret, request))) return json({ ok: false, error: '人机验证未通过，请重试' }, 403);
-  }
-  const kv = env.FEEDBACK_KV;
-  const cdKey = ip ? 'cool_kuaishou_' + ipLimitKey(ip) : device ? 'cd_feedback_' + device : '';
-  try {
-    if (cdKey && (await kv.get(cdKey))) return json({ ok: false, error: '提交太频繁，请 10 分钟后再试' }, 429);
-  } catch {}
-  const id = 'fb_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
-  try {
-    const pu = new URL(page);
-    if (pu.protocol !== 'https:' && pu.protocol !== 'http:') page = '';
-  } catch { page = ''; }
-  if (!page) page = 'https://kuaishoujiexi.pages.dev/';
-  const cf = request.cf || {};
-  const rec = {
-    id,
-    message,
-    kind,
-    link,
-    contact,
-    page,
-    attachments: [],
-    device,
-    ua: (request.headers.get('user-agent') || '').slice(0, 200),
-    ip,
-    geo: { country: cf.country || '', region: cf.region || '', city: cf.city || '' },
-    time: new Date().toISOString(),
-  };
-  try {
-    await kv.put(id, JSON.stringify(rec));
-    if (cdKey) await kv.put(cdKey, '1', { expirationTtl: 600 });
-  } catch {
-    return json({ ok: false, error: '提交失败，请稍后重试' }, 500);
-  }
-  return json({ ok: true, id });
-}
 
 // ---------- 主路由 ----------
 // ==== parse-log v3 BEGIN ====
@@ -804,7 +726,6 @@ const PL_BLOCK_TTL_MS = 60000;
 const PL_BLOCK_RETRY_MS = 10000;
 const PL_BLOCK_TIMEOUT_MS = 1500;
 const PL_WRITE_TIMEOUT_MS = 10000;
-const PL_RETENTION_MS = 30 * 86400 * 1000;
 const PL_BLOCK_MSG = '访问受限';
 const PL_FP_RE = /^[0-9a-f]{32}$/;
 const PL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
