@@ -92,7 +92,7 @@ function jxParseHeaders(h) {
       <div class="jx-brand-name">快手解析</div>
       <div class="jx-brand-sub">无水印下载</div>
     </div>
-    <p class="jx-quota" id="quotaChip" style="display:none">今日剩余 <b id="quotaLeft">–</b> 次</p>
+    <p class="jx-quota" id="quotaChip" style="display:none">本站今日剩余成功解析 <b id="quotaLeft">–</b> 次 · 另受共享上游额度保护</p>
   </header>
 
   <section class="jx-hero">
@@ -366,7 +366,7 @@ async function parse() {
     btn.innerHTML = '<span class="spinner"></span>解析中……';
     const resp = await fetch('/api/parse', {
       method: 'POST',
-      headers: jxParseHeaders({ 'Content-Type': 'application/json' }),
+      headers: jxParseHeaders({ 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() }),
       body: JSON.stringify({ url: text, device: deviceId, tsToken }),
     });
     const j = await resp.json().catch(() => null);
