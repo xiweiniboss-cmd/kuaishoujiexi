@@ -17,7 +17,7 @@ test('missing shared D1 closes the paid route and releases its local success slo
     headers:{'CF-Connecting-IP':'192.0.2.10','Idempotency-Key':'offline-test'}
   });
   const env = {PARSE_DB:sqliteD1(), TURNSTILE_DISABLED:'1', REDFOX_API_KEY:'mock',
-    REDFOX_NETWORK_SECRET:'simulation'};
+    REDFOX_SHARED_BUDGET:'1', REDFOX_NETWORK_SECRET:'simulation'};
   const response = await worker.fetch(request,env,{waitUntil(){}});
   assert.equal(response.status,503);
   assert.match((await response.json()).error,/共享上游保护/);
@@ -36,7 +36,7 @@ test('a 503 from shared storage still permits one local success through the free
     unexpected.push(String(url));
     throw Error('Unregistered external fetch');
   });
-  const env = {PARSE_DB:sqliteD1(), TURNSTILE_DISABLED:'1', REDFOX_API_KEY:'mock', REDFOX_NETWORK_SECRET:'test'};
+  const env = {PARSE_DB:sqliteD1(), TURNSTILE_DISABLED:'1', REDFOX_API_KEY:'mock', REDFOX_SHARED_BUDGET:'1', REDFOX_NETWORK_SECRET:'test'};
   const run = () => worker.fetch(new Request('https://kuaishoujiexi.pages.dev/api/parse?url=' + encodeURIComponent(input),
     {headers:{'CF-Connecting-IP':'192.0.2.10'}}), env, {waitUntil(){}});
   const response = await run();
@@ -62,7 +62,7 @@ test('duplicate paid operation keeps 409 even when a free page is available', as
       throw Error('Unexpected query');
     }}}};
   }};
-  const env = {PARSE_DB:sqliteD1(), REDFOX_BUDGET_DB:budget, REDFOX_NETWORK_SECRET:'test',
+  const env = {PARSE_DB:sqliteD1(), REDFOX_BUDGET_DB:budget, REDFOX_SHARED_BUDGET:'1', REDFOX_NETWORK_SECRET:'test',
     TURNSTILE_DISABLED:'1', REDFOX_API_KEY:'mock'};
   const req = new Request('https://kuaishoujiexi.pages.dev/api/parse?url=' + encodeURIComponent(input),
     {headers:{'CF-Connecting-IP':'192.0.2.10','Idempotency-Key':'duplicate'}});
