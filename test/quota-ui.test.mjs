@@ -1,3 +1,5 @@
+import worker from '../_worker.js';
+import { sqliteD1 } from './helpers/d1.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -42,7 +44,7 @@ async function page(t, initial = counts(1), time = '12:00:00') {
     document, window: { addEventListener: listen, showOriginalWork: noop },
     Date, setTimeout, clearTimeout, AbortController, URL, crypto, $: get,
     toast: noop,
-    deviceId: '', jxParseHeaders: headers => headers || {}, renderResult() { state.rendered++; },
+    deviceId: '', jxParseHeaders: headers => headers || {}, renderResult(data) { state.rendered++; state.result = data; },
     JxTsParse: { token: verify, remove: noop },
     async fetch(url, options = {}) {
       const path = url.split('?')[0];
@@ -69,6 +71,7 @@ async function page(t, initial = counts(1), time = '12:00:00') {
   });
 }
 
+const parseTimeoutMs = 250000;
 const getQuota = 'GET /api/quota';
 const parse = 'POST /api/parse';
 function pending({ signal }) {
@@ -141,7 +144,10 @@ for (const outcome of ['release', 'commit']) {
     const p = await page(t);
     p.snapshot = counts(2);
     await p.submit(pending);
-    await p.tick(40000);
+    await p.tick(parseTimeoutMs - 1);
+    assert.deepEqual(p.requests, [getQuota, parse]);
+    await p.tick(1);
+    assert.deepEqual(p.requests, [getQuota, parse, getQuota]);
     assert.equal(p.value(), String(limit - 2));
     assert.match(p.note(), /结算.*未确认/);
     await p.tick(30000);
@@ -309,4 +315,78 @@ test('local link rejection makes no requests', async t => {
   p.input.value = 'https://example.org/invalid';
   await p.submit();
   assert.deepEqual(p.requests, [getQuota]);
+});
+
+test('24s RedFox failure then 18s page fallback delivers the video and settled quota', async t => {
+  const db = sqliteD1();
+  t.after(() => db.db.close());
+  const env = { PARSE_DB: db, TURNSTILE_SECRET_KEY: 'test', REDFOX_API_KEY: 'test' };
+  const origin = 'https://kuaishoujiexi.pages.dev';
+  const video = 'https://v2.kwaicdn.com/example.mp4';
+  const stages = [];
+  let hops = 0;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const host = new URL(url).hostname;
+    if (host === 'challenges.cloudflare.com') return Response.json({ success: true, hostname: new URL(origin).hostname });
+    if (host === 'redfox.hk') {
+      stages.push('redfox');
+      await new Promise(resolve => setTimeout(resolve, 24000));
+      options.signal.throwIfAborted();
+      throw new Error('upstream disconnected');
+    }
+    if (host === 'v.kuaishou.com') {
+      // Both paths resolve the original short URL before parsing it.
+      if (++hops <= 2) return new Response('');
+      stages.push('scrape');
+      await new Promise(resolve => setTimeout(resolve, 18000));
+      options.signal.throwIfAborted();
+      return new Response(JSON.stringify({ srcNoMark: video }));
+    }
+    if (String(url) === video) return new Response('x');
+    throw new Error('unexpected upstream ' + url);
+  });
+  function request(path, options) {
+    const headers = new Headers(options.headers);
+    headers.set('cf-connecting-ip', '203.0.113.22');
+    const req = new Request(origin + path, { ...options, headers });
+    return worker.fetch(req, env, { waitUntil() {} });
+  }
+  const p = await page(t, options => request('/api/quota', options));
+  assert.equal(p.value(), '30');
+  // The client can abort even if the worker continues and settles the request.
+  await p.submit(options => Promise.race([request('/api/parse', options), pending(options)]));
+  assert.deepEqual(stages, ['redfox']);
+  await p.tick(24000);
+  assert.deepEqual(stages, ['redfox', 'scrape']);
+  await p.tick(16000);
+  assert.deepEqual(p.requests, [getQuota, parse]);
+  await p.tick(2000);
+  assert.equal(p.rendered, 1);
+  assert.equal(p.result.source, 'scrape');
+  assert.equal(p.result.videos[0], video);
+  assert.equal(p.value(), '29');
+  assert.equal(p.note(), '');
+  assert.deepEqual(p.requests, [getQuota, parse, getQuota]);
+});
+
+test('slow success before the parse deadline renders once and clears the timer', async t => {
+  const p = await page(t);
+  const reply = Promise.withResolvers();
+  let signal;
+  await p.submit(options => {
+    signal = options.signal;
+    return Promise.race([reply.promise, pending(options)]);
+  });
+  await p.tick(parseTimeoutMs - 1);
+  assert.equal(signal.aborted, false);
+  assert.deepEqual(p.requests, [getQuota, parse]);
+  p.snapshot = counts(2);
+  reply.resolve(success());
+  await flush();
+  assert.equal(p.rendered, 1);
+  assert.equal(p.value(), String(limit - 2));
+  assert.equal(p.note(), '');
+  await p.tick(1);
+  assert.equal(signal.aborted, false);
+  assert.deepEqual(p.requests, [getQuota, parse, getQuota]);
 });
