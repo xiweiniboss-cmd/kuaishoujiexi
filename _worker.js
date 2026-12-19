@@ -247,6 +247,10 @@ function isKsHost(hostname) {
 async function resolveShortLink(url) {
   let cur = url;
   for (let i = 0; i < 5; i++) {
+    // 已到达作品页，无需再下载整页 HTML；只匹配真实主机与路径。
+    const page = new URL(cur);
+    if (['www.kuaishou.com', 'kuaishou.com'].includes(page.hostname) &&
+        /^\/short-video\/[A-Za-z0-9_-]+\/?$/i.test(page.pathname)) return cur;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 12000);
     try {
@@ -257,7 +261,7 @@ async function resolveShortLink(url) {
         signal: ctrl.signal,
       });
       const loc = resp.headers.get('location');
-      await resp.arrayBuffer().catch(() => {});
+      resp.body?.cancel().catch(() => {});
       if (resp.status >= 300 && resp.status < 400 && loc) {
         const next = new URL(loc, cur).toString();
         let nh = '';
@@ -358,16 +362,7 @@ function ksMeta(data) {
   };
 }
 
-async function parseViaRedFox(shareText, apiKey) {
-  const rawUrl = extractKsUrl(shareText);
-  if (!rawUrl) throw new Error('没找到有效的链接，请粘贴快手分享链接');
-  let host = '';
-  try {
-    host = new URL(rawUrl).hostname;
-  } catch {}
-  if (!isKsHost(host)) throw new Error('这不是快手链接，请检查后重试');
-
-  const finalUrl = await resolveShortLink(rawUrl);
+async function parseViaRedFox(rawUrl, finalUrl, apiKey) {
   const canonical = canonicalKsUrl(finalUrl);
   const routes = [];
   if (canonical) routes.push(canonical);
@@ -415,15 +410,7 @@ function firstUrlIn(html, key) {
   return m ? m[1].replace(/&amp;/g, '&') : '';
 }
 
-async function parseViaScrape(shareText) {
-  const rawUrl = extractKsUrl(shareText);
-  if (!rawUrl) throw new Error('没找到有效的链接，请粘贴快手分享链接');
-  let host = '';
-  try {
-    host = new URL(rawUrl).hostname;
-  } catch {}
-  if (!isKsHost(host)) throw new Error('这不是快手链接，请检查后重试');
-  const finalUrl = await resolveShortLink(rawUrl);
+async function parseViaScrape(finalUrl) {
   const pageUrl = ensureHttps(canonicalKsUrl(finalUrl) || finalUrl);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 20000);
@@ -506,7 +493,8 @@ function contentDisposition(type, name) {
 }
 // 探测每个候选视频地址的大小（Range: bytes=0-0，从 Content-Range 读总长；不支持 Range 时退回 Content-Length）
 const MAX_SANE_VIDEO_BYTES = 500 * 1024 * 1024;
-const PROBE_TIMEOUT_MS = 5000;
+// 仅用于排序和展示。超时保留候选，大小未知交给浏览器原生下载。
+const PROBE_TIMEOUT_MS = 1800;
 async function probeSize(url) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
@@ -553,7 +541,7 @@ function parseRateError(rate) {
   return response;
 }
 
-async function handleParse(request, env) {
+async function handleParse(request, env, ctx) {
   let shareText = '';
   let tsToken = '';
   let device = '';
@@ -597,9 +585,11 @@ async function handleParse(request, env) {
     const apiKey = (env.REDFOX_API_KEY || '').trim();
     let result = null;
     let budgetError;
+    // 两条通道共用本次请求已校验的短链展开结果。
+    const finalUrl = await resolveShortLink(rawUrl);
     if (apiKey) {
       try {
-        result = await parseViaRedFox(shareText, { apiKey, guardedFetch: redfoxClient(request, env, 'kuaishou', shareText) });
+        result = await parseViaRedFox(rawUrl, finalUrl, { apiKey, guardedFetch: redfoxClient(request, env, 'kuaishou', shareText) });
       } catch (e) {
         if (e.protectedStatus === 429 || e.protectedStatus === 503) budgetError = e;
         else if (e.protectedStatus && e.protectedStatus !== 502) throw e;
@@ -607,7 +597,7 @@ async function handleParse(request, env) {
     }
     if (!result) {
       try {
-        result = await parseViaScrape(shareText);
+        result = await parseViaScrape(finalUrl);
       } catch {
         if (budgetError) throw budgetError;
         return json({ ok: false, error: '解析失败，请检查分享链接或稍后重试' }, 502);
@@ -615,7 +605,10 @@ async function handleParse(request, env) {
     }
     const completed = await rateConfirm(env, rl);
     if (!completed.ok) return parseRateError(completed);
-    await markParse(env, request, ip, device);
+    // 仅后台更新展示统计，不影响已确认的额度。
+    const stats = markParse(env, request, ip, device);
+    if (ctx?.waitUntil) ctx.waitUntil(stats);
+    else await stats;
     // 探测各视频地址大小，大小正常的排前面；探测失败保持原顺序
     if (Array.isArray(result.videos) && result.videos.length) {
       try {
@@ -956,7 +949,7 @@ function createParseLog(site, opts) {
     if (await check(request, env, ctx)) return blockedResponse();
     return run();
   }
-  // 用法：return pl.wrap(request, env, ctx, () => handleParse(request, env));  handleParse 里过了人机验证和频控后调 plPass(request)，
+  // 用法：return pl.wrap(request, env, ctx, () => handleParse(request, env, ctx));  handleParse 里过了人机验证和频控后调 plPass(request)，
   // 解析成功拿到结果后调 plMeta(request, { cover, title, media })
   async function wrap(request, env, ctx, run) {
     if (plIsPreview(request, env)) return plPreviewResponse();
@@ -1624,7 +1617,7 @@ const app = {
     const chatResp = await liveChat.handle(request, env, ctx);
     if (chatResp) return chatResp;
     if (url.pathname === '/api/parse' && (request.method === 'POST' || request.method === 'GET'))
-      return pl.wrap(request, env, ctx, () => handleParse(request, env));
+      return pl.wrap(request, env, ctx, () => handleParse(request, env, ctx));
     if (url.pathname === '/api/quota' && request.method === 'GET') return handleQuota(request, env);
     if (url.pathname === '/api/dl' && (request.method === 'GET' || request.method === 'HEAD')) return pl.guard(request, env, ctx, () => handleDl(request));
     // Turnstile 公开 site key（没配就返回空，前端据此跳过人机验证）

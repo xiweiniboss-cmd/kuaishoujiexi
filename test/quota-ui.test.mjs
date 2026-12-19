@@ -335,8 +335,8 @@ test('24s RedFox failure then 18s page fallback delivers the video and settled q
       throw new Error('upstream disconnected');
     }
     if (host === 'v.kuaishou.com') {
-      // Both paths resolve the original short URL before parsing it.
-      if (++hops <= 2) return new Response('');
+      // Resolve the short URL once. Only the fallback fetches the page body.
+      if (++hops === 1) return new Response('');
       stages.push('scrape');
       await new Promise(resolve => setTimeout(resolve, 18000));
       options.signal.throwIfAborted();
@@ -362,6 +362,7 @@ test('24s RedFox failure then 18s page fallback delivers the video and settled q
   assert.deepEqual(p.requests, [getQuota, parse]);
   await p.tick(2000);
   assert.equal(p.rendered, 1);
+  assert.equal(hops, 2);
   assert.equal(p.result.source, 'scrape');
   assert.equal(p.result.videos[0], video);
   assert.equal(p.value(), '29');

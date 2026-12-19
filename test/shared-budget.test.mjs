@@ -68,6 +68,6 @@ test('duplicate paid operation keeps 409 even when a free page is available', as
     {headers:{'CF-Connecting-IP':'192.0.2.10','Idempotency-Key':'duplicate'}});
   const response = await worker.fetch(req,env,{waitUntil(){}});
   assert.equal(response.status,409);
-  assert.deepEqual(fetches,[input]); // Initial share-link resolution only.
+  assert.deepEqual(fetches,[]); // Canonical URL: no redirect request and no fallback on 409.
   assert.equal(env.PARSE_DB.db.prepare('SELECT sum(n) n FROM rate_counter').get().n,0);
 });

@@ -21,6 +21,11 @@
 <meta name="twitter:description" content="粘贴快手分享链接，解析公开视频和图集，去掉水印后保存到这台设备。">
 <meta name="twitter:image" content="https://kuaishoujiexi.pages.dev/og.png">
 <link rel="stylesheet" href="jiexi.css">
+<link rel="stylesheet" href="/skins.css">
+<link rel="stylesheet" href="/coast.css">
+<script src="/skins.js?v=perf1"></script>
+<script defer src="/video-save.js?v=1"></script>
+<script defer fetchpriority="high" src="/coast.js?v=perf1"></script>
 <script id="jx-device">
 // 防滥用设备 ID：首次访问时在本机浏览器生成一个随机 UUID，解析时放在请求头 X-Device-Id
 var jxDeviceUuid = (function () {
@@ -80,11 +85,6 @@ function jxParseHeaders(h) {
   return h;
 }
 </script>
-<link rel="stylesheet" href="/skins.css">
-<script src="/skins.js"></script>
-<script defer src="/closure-motion.js"></script>
-<link rel="stylesheet" href="/coast.css">
-<script defer src="/coast.js?v=auto1"></script>
 </head>
 <body>
   <div class="coast-only coast-scene">
@@ -315,7 +315,7 @@ function isKsUrl(u) {
 }
 
 /* Turnstile（可选，懒加载）：公钥由后端 /api/turnstile-key 下发（Pages 变量 TURNSTILE_SITE_KEY），没配就跳过 */
-/* 人机验证（懒加载）：首屏不加载 Turnstile，用户第一次点「开始解析」（或打开反馈）时才拉脚本并渲染。
+/* 人机验证（懒加载）：首屏不加载 Turnstile，输入时预取脚本，提交时才渲染。
    站点公钥从 /api/turnstile-key 取；后端没配公钥时返回空，这里就直接放行（后端也不会校验）。
    脚本全页只加载一次（重复引入会卡死组件）；每个需要验证的位置用 JxTs.make() 各自一个组件。 */
 var JxTs = (function(){
@@ -385,6 +385,12 @@ var JxTs = (function(){
   return { siteKey: siteKey, script: script, make: make };
 })();
 const JxTsParse = JxTs.make('tsBox');
+// 只预热公钥和脚本，不提前渲染验证组件或提交链接。
+function warmVerification(){
+  JxTs.siteKey().then(function(key){ if(key) return JxTs.script(); }).catch(function(){});
+}
+document.getElementById('urlInput').addEventListener('focus', warmVerification, { once: true });
+document.getElementById('btnPaste').addEventListener('pointerdown', warmVerification, { once: true });
 
 /* ============ 配额 ============ */
 const quotaSync = (() => {
@@ -579,7 +585,7 @@ $('btnCopy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(current.videos[0]); toast('视频地址已复制', 'ok'); }
   catch { toast('复制失败，请用下载按钮保存'); }
 });
-// 大文件分界：已知大小超过 BIG_DL 或大小未知，一律交给浏览器原生下载（不读进内存）；超过 HUGE_FILE 或后端标了 oversize 提示文件异常大
+// 大文件分界：超过 BIG_DL 交给浏览器，大小未知时由下载组件限量读取；超过 HUGE_FILE 或后端标了 oversize 提示文件异常大
 const BIG_DL = 100 * 1048576, HUGE_FILE = 500 * 1048576;
 function fmtSize(b) { return b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1048576)) + ' MB'; }
 function videoSize(j) { return (j && j.sizes && typeof j.sizes[0] === 'number' && j.sizes[0] > 0) ? j.sizes[0] : null; }
@@ -596,8 +602,9 @@ $('btnDownload').addEventListener('click', () => {
   if (!current || !current.videos || !current.videos[0]) return;
   const name = 'kuaishou_' + Date.now() + '.mp4';
   const size = videoSize(current);
-  if (size === null || size > BIG_DL) { nativeDownload(current.videos[0], name); return; }
   $('dlSent').style.display = 'none';
+  if (window.JxVideoSave?.start(dlUrl(current.videos[0], name), name, {size, share: true})) return;
+  if (size === null || size > BIG_DL) { nativeDownload(current.videos[0], name); return; }
   openSheet(current.videos[0], name);
 });
 
@@ -639,12 +646,14 @@ async function fetchToBlob(mediaUrl, filename) {
     const total = parseInt(resp.headers.get('content-length') || '0', 10) || 0;
     const reader = resp.body.getReader();
     const chunks = [];
-    let got = 0;
+    let got = 0, nextPaint = 0;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       chunks.push(value);
       got += value.length;
+      if (Date.now() < nextPaint && got !== total) continue;
+      nextPaint = Date.now() + 80;
       const mb = (got / 1048576).toFixed(1);
       if (total > 0) {
         const pct = Math.min(100, Math.round((got / total) * 100));
@@ -968,6 +977,6 @@ window.showOriginalWork = function (source, data) {
 })();
 </script>
 
-<script src="/pet-chat.js" data-site="kuaishou" data-input="urlInput"></script>
+<script defer src="/pet-chat.js" data-site="kuaishou" data-input="urlInput"></script>
 </body>
 </html>
