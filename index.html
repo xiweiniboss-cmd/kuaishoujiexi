@@ -24,7 +24,7 @@
 <link rel="stylesheet" href="/skins.css">
 <link rel="stylesheet" href="/coast.css">
 <script src="/skins.js?v=perf1"></script>
-<script defer src="/video-save.js?v=2"></script>
+<script defer src="/video-save.js?v=3"></script>
 <script defer fetchpriority="high" src="/coast.js?v=perf1"></script>
 <script id="jx-device">
 // 防滥用设备 ID：首次访问时在本机浏览器生成一个随机 UUID，解析时放在请求头 X-Device-Id
@@ -607,7 +607,8 @@ $('btnDownload').addEventListener('click', () => {
   const name = videoName || (videoName = 'kuaishou_' + Date.now() + '.mp4');
   const size = videoSize(current);
   $('dlSent').style.display = 'none';
-  if (window.JxVideoSave?.start(dlUrl(current.videos[0], name), name, {size, share: true, trigger: $('btnDownload')})) return;
+  const urls = [...new Set(current.videos)].map(url => dlUrl(url, name));
+  if (window.JxVideoSave?.start(urls, name, {size, etag:current.videoETag, share:true, trigger:$('btnDownload')})) return;
   if (size === null || size > BIG_DL || !window.AbortController) { nativeDownload(current.videos[0], name); return; }
   openSheet(current.videos[0], name);
 });
