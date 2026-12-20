@@ -324,12 +324,15 @@ test('24s RedFox failure then 18s page fallback delivers the video and settled q
   const origin = 'https://kuaishoujiexi.pages.dev';
   const video = 'https://v2.kwaicdn.com/example.mp4';
   const stages = [];
+  // HMAC acquisition is real async work, independent of the fake timers.
+  const started = Promise.withResolvers();
   let hops = 0;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const host = new URL(url).hostname;
     if (host === 'challenges.cloudflare.com') return Response.json({ success: true, hostname: new URL(origin).hostname });
     if (host === 'redfox.hk') {
       stages.push('redfox');
+      started.resolve();
       await new Promise(resolve => setTimeout(resolve, 24000));
       options.signal.throwIfAborted();
       throw new Error('upstream disconnected');
@@ -355,6 +358,7 @@ test('24s RedFox failure then 18s page fallback delivers the video and settled q
   assert.equal(p.value(), '30');
   // The client can abort even if the worker continues and settles the request.
   await p.submit(options => Promise.race([request('/api/parse', options), pending(options)]));
+  await started.promise;
   assert.deepEqual(stages, ['redfox']);
   await p.tick(24000);
   assert.deepEqual(stages, ['redfox', 'scrape']);

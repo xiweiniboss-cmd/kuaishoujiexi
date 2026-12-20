@@ -24,7 +24,7 @@
 <link rel="stylesheet" href="/skins.css">
 <link rel="stylesheet" href="/coast.css">
 <script src="/skins.js?v=perf1"></script>
-<script defer src="/video-save.js?v=3"></script>
+<script defer src="/video-save.js?v=5"></script>
 <script defer fetchpriority="high" src="/coast.js?v=perf1"></script>
 <script id="jx-device">
 // 防滥用设备 ID：首次访问时在本机浏览器生成一个随机 UUID，解析时放在请求头 X-Device-Id
@@ -514,7 +514,7 @@ async function parse() {
     const tsToken = await JxTsParse.token();
     btn.innerHTML = '<span class="spinner"></span>解析中……';
     attempt = quotaSync.begin();
-    const resp = await fetch('/api/parse', {
+    const resp = await (globalThis.JxParseFetch || fetch)('/api/parse', {
       signal: attempt.signal,
       method: 'POST',
       headers: jxParseHeaders({ 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() }),
