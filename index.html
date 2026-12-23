@@ -24,7 +24,7 @@
 <link rel="stylesheet" href="/skins.css">
 <link rel="stylesheet" href="/coast.css">
 <script src="/skins.js?v=perf1"></script>
-<script defer src="/video-save.js?v=9"></script>
+<script defer src="/video-save.js?v=10"></script>
 <script defer fetchpriority="high" src="/coast.js?v=perf1"></script>
 <script id="jx-device">
 // 防滥用设备 ID：首次访问时在本机浏览器生成一个随机 UUID，解析时放在请求头 X-Device-Id
@@ -270,7 +270,7 @@ function jxParseHeaders(h) {
     </div>
     <button class="sheet-close" id="sheetClose" type="button" aria-label="关闭">×</button>
   </div>
-  <div class="prog"><i id="progBar"></i></div>
+  <div class="prog jx-track" id="progTrack"><i class="jx-fill" role="progressbar" aria-label="下载进度" id="progBar"></i></div>
   <div class="prog-txt"><span id="progState">正在准备……</span><span id="progPct"></span></div>
   <button class="btn" id="btnSave" type="button" disabled>下载中……</button>
   <p class="hint sheet-fallback">保存不了？<a href="#" id="sheetOpenLink">点此打开视频</a>，长按画面即可保存到相册</p>
@@ -631,8 +631,6 @@ function openSheet(mediaUrl, filename, coverOverride) {
   $('sheetCover').src = coverOverride || (current && current.cover) || '';
   $('sheetTitle').textContent = (current && current.title) || filename;
   $('sheetSub').textContent = '无水印 · 原画质';
-  $('progBar').style.width = '0%';
-  $('progPct').textContent = '';
   $('progState').textContent = '正在准备……';
   const save = $('btnSave');
   save.disabled = true; save.textContent = '下载中……';
@@ -643,6 +641,7 @@ function openSheet(mediaUrl, filename, coverOverride) {
 }
 window.addEventListener('pagehide', closeSheet);
 function closeSheet() {
+  $('progTrack').hidden = true;
   cancelSheet?.();
   cancelSheet = null;
   sheetBlob = null;
@@ -654,8 +653,16 @@ $('sheetClose').addEventListener('click', closeSheet);
 $('sheetMask').addEventListener('click', closeSheet);
 $('sheetOpenLink').addEventListener('click', (e) => { e.stopPropagation(); });
 
+function sheetProgress(pct) {
+  const bar = $('progBar');
+  if (window.JxVideoSave?.progress) window.JxVideoSave.progress(bar, pct);
+  else bar.style.width = (pct || 0) + '%';
+  $('progPct').textContent = pct == null ? '' : pct + '%';
+}
 async function fetchToBlob(mediaUrl, filename) {
   if (cancelSheet) return;
+  $('progTrack').hidden = false;
+  sheetProgress(null);
   const video = /\.mp4$/i.test(filename);
   const ctrl = window.AbortController && new AbortController();
   let reader, resp, timer, doneReading = false;
@@ -702,8 +709,7 @@ async function fetchToBlob(mediaUrl, filename) {
       const mb = (got / 1048576).toFixed(1);
       if (total > 0) {
         const pct = Math.min(99, Math.floor((got / total) * 100));
-        $('progBar').style.width = pct + '%';
-        $('progPct').textContent = pct + '%';
+        sheetProgress(pct);
         $('progState').textContent = '已下载 ' + mb + ' MB / ' + (total / 1048576).toFixed(1) + ' MB';
       } else {
         $('progState').textContent = '已下载 ' + mb + ' MB';
@@ -711,14 +717,14 @@ async function fetchToBlob(mediaUrl, filename) {
     }
     if (!got || (total && got !== total)) throw new Error('文件下载不完整');
     sheetBlob = new Blob(chunks, { type: resp.headers.get('content-type') || 'video/mp4' });
-    $('progBar').style.width = '100%';
-    $('progPct').textContent = '100%';
+    sheetProgress(100);
     $('progState').textContent = '下载完成，点下面按钮保存';
     const save = $('btnSave');
     save.disabled = false;
     save.textContent = '保存视频';
   } catch (e) {
     if (cancelSheet !== stop) return;
+    $('progTrack').hidden = true;
     $('progState').textContent = '下载失败';
     toast(e.message || '下载失败，请重试', 'err');
     const save = $('btnSave');
