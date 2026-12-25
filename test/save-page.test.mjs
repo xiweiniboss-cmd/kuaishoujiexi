@@ -88,3 +88,33 @@ test('failure tries the next unique proxy, without reusing the first video metad
   assert.equal(url.pathname,'/api/dl');
   assert.equal(url.searchParams.get('url'),next);
 });
+
+test('image download preserves an image MIME and appropriate save text', async () => {
+  for (const supplied of [null, 'application/octet-stream', 'image/webp']) {
+    const media = response();
+    if (supplied) media.headers.set('content-type', supplied);
+    else media.headers.delete('content-type');
+    const p = setup(media);
+    p.context.downloadMedia(p.context.url, 'picture.jpg', p.context.url);
+    await flush();
+    assert.equal(p.get('btnSave').textContent, '保存图片');
+    assert.equal(p.get('sheetOpenLink').textContent, '点此打开图片');
+    await p.get('btnSave').click();
+    assert.equal(p.shared[0].name, 'picture.jpg');
+    assert.equal(p.shared[0].type, supplied === 'image/webp' ? supplied : 'image/jpeg');
+  }
+});
+
+test('images without a reader or over the cap fall back to native download', async () => {
+  for (const media of [{ ...response(), body: null }, { ...response(), body: {} },
+                       response(limit + 1), response(null, [limit, 1])]) {
+    const p = setup(media);
+    p.context.downloadMedia(p.context.url, 'picture.jpg', p.context.url);
+    await flush();
+    assert.equal(p.links.length, 1);
+    assert.match(p.links[0], /filename=picture.jpg/);
+    assert.equal(p.shared.length, 0);
+    p.tick(2000);
+    assert.equal(p.timers.size, 0);
+  }
+});
