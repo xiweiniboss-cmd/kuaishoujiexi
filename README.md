@@ -13,7 +13,7 @@
 2. 兜底：快手分享页 HTML 提取（srcNoMark / mainMvUrls），无需 key
 
 ## Cloudflare Pages 部署要点
-- 框架预设选 None / 静态，构建命令留空，输出目录为根目录
+- 框架预设选 None，构建命令为 `node build-pages.mjs`，输出目录为 `dist`。构建保留 `_worker.js` 和 `_headers`，排除测试、夹具和工程文档。
 - 付费解析使用 REDFOX_API_KEY。人机验证使用 TURNSTILE_SITE_KEY 和 TURNSTILE_SECRET_KEY。未配置密钥时默认拒绝解析，只有明确设置 TURNSTILE_DISABLED=1 才允许停用验证。
 - 必须绑定 D1 数据库 PARSE_DB，并初始化 rate_counter、blocklist 和 parse_log。缺失绑定、可信 IP 或计数服务超时会返回 HTTP 503。
 - 可选绑定：KV 命名空间绑为 `FEEDBACK_KV`（可与其他站共用，用于反馈和统计）。解析额度由 D1 的 `PARSE_DB` 按网络计数，北京时间每日 30 次成功解析，尝试间隔 60 秒。

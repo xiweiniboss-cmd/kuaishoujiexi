@@ -29,7 +29,6 @@
   /* 纸面、墨色与细边框。 */
   --jx-bg: #f4eedc;
   --jx-bg-deep: #e9dfc6;
-  --jx-film: #101012;
   --jx-surface: #fbf7eb;
   --jx-raised: #f1e9d5;
   --jx-raised-hover: #e8dcc1;
@@ -79,11 +78,9 @@
   --jx-space-5: 20px;
   --jx-space-6: 24px;
   --jx-space-8: 32px;
-  --jx-space-10: 40px;
   --jx-space-12: 48px;
   --jx-space-16: 64px;
   --jx-space-20: 80px;
-  --jx-space-24: 96px;
 
   /* 字号：13 / 13 / 15 / 16 / 18 / 40（手机标题）/ 56（桌面标题） */
   --jx-text-xs: 13px;
@@ -101,7 +98,6 @@
   --jx-leading-xl: 28px;
 
   /* 圆角。内层 = 外层 − 间距，最小 4。 */
-  --jx-radius-tag: 6px;
   --jx-radius-control: 8px;
   --jx-radius-button: 10px;
   --jx-radius-card: 16px;
@@ -763,16 +759,6 @@ footer a:hover { color: var(--jx-secondary); }
 @keyframes jx-enter {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: none; }
-}
-
-@keyframes jx-sheet {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: none; }
-}
-
-@keyframes jx-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }
 
 /* ==========================================================================
