@@ -36,7 +36,7 @@ const RL_TIMEOUT_MS = 2000;
 function rlDate(now = Date.now()) {
   return new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10);
 }
-function rlWithTimeout(p, ms) {
+function withTimeout(p, ms) {
   let t;
   return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), ms); })]).finally(() => clearTimeout(t));
 }
@@ -65,13 +65,13 @@ async function rateTake(env, site, rawIp, renew = false) {
   const db = env && env.PARSE_DB;
   if (db && typeof db.prepare === 'function') {
     try {
-      const got = await rlWithTimeout(db.prepare(
+      const got = await withTimeout(db.prepare(
         'INSERT INTO rate_counter (k, n, last, exp) SELECT ?, 0, ?, ? WHERE NOT EXISTS ' +
         '(SELECT 1 FROM rate_counter WHERE k >= ? AND k < ? AND last > ?) ' +
         'ON CONFLICT(k) DO UPDATE SET last = excluded.last WHERE rate_counter.n < ? RETURNING n'
       ).bind(k, now, now + 2 * 86400000, lowerKey, upperKey, cutoff, limit).first(), RL_TIMEOUT_MS);
       if (got) return { ok: true, key: k, admittedAt: now };
-      const cur = await rlWithTimeout(db.prepare(
+      const cur = await withTimeout(db.prepare(
         'SELECT (SELECT n FROM rate_counter WHERE k = ?) AS n, MAX(last) AS last FROM rate_counter WHERE k >= ? AND k < ?'
       ).bind(k, lowerKey, upperKey).first(), RL_TIMEOUT_MS);
       return rlDeny(now, Number(cur && cur.last) || 0, Number(cur && cur.n) || 0, limit) || { ok: false, status: 429, retryAfter: 1, msg: '解析太频繁，请稍后再试' };
@@ -81,7 +81,7 @@ async function rateTake(env, site, rawIp, renew = false) {
 }
 async function rateConfirm(env, { key, admittedAt }) {
   try {
-    const row = await rlWithTimeout(env.PARSE_DB.prepare(
+    const row = await withTimeout(env.PARSE_DB.prepare(
       'UPDATE rate_counter SET n = n + 1 WHERE k = ? AND n < ? RETURNING n'
     ).bind(key, parseLimit(rlDate(admittedAt))).first(), RL_TIMEOUT_MS);
     if (row) return { ok: true };
@@ -91,19 +91,6 @@ async function rateConfirm(env, { key, admittedAt }) {
     if (rlDate(now) !== rlDate(admittedAt)) denied.retryAfter = 1;
     return denied;
   } catch { return RL_BUSY; }
-}
-
-async function rateUsed(env, site, rawIp) {
-  const ip = ipLimitKey(rawIp);
-  if (!ip) return null;
-  const db = env && env.PARSE_DB;
-  if (db && typeof db.prepare === 'function') {
-    try {
-      const cur = await rlWithTimeout(db.prepare('SELECT n FROM rate_counter WHERE k = ?').bind(site + ':' + ip + ':' + rlDate()).first(), RL_TIMEOUT_MS);
-      return Number(cur && cur.n) || 0;
-    } catch {}
-  }
-  return null; // Unknown quota must not look like a fresh allowance.
 }
 
 function parseRateError(rate) {
@@ -232,6 +219,26 @@ function applyCors(request, env, resp, url) {
 }
 // END shared/backend/http.js
 
+// BEGIN shared/backend/media-range.js
+// A decompressed 206 or an unrelated slice cannot be appended to a local file.
+// Accept a shorter prefix of the requested interval (some CDNs cap each part).
+function validMediaPart(response, request) {
+  const headers = response.headers;
+  if ((headers.get('Content-Encoding') || 'identity').toLowerCase() !== 'identity') return false;
+  const actual = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(headers.get('Content-Range') || '');
+  const wanted = /^bytes=(\d*)-(\d*)$/i.exec(request.headers.get('Range') || '');
+  if (!actual || !wanted || !(wanted[1] || wanted[2])) return false;
+  const start = Number(actual[1]), end = Number(actual[2]);
+  const total = actual[3] === '*' ? null : Number(actual[3]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) return false;
+  if (total !== null && (!Number.isSafeInteger(total) || end >= total)) return false;
+  const length = headers.get('Content-Length');
+  if (length !== null && (!/^\d+$/.test(length) || Number(length) !== end - start + 1)) return false;
+  if (wanted[1]) return start === Number(wanted[1]) && (!wanted[2] || end <= Number(wanted[2]));
+  return total !== null && start === Math.max(0, total - Number(wanted[2])) && end === total - 1;
+}
+// END shared/backend/media-range.js
+
 // BEGIN shared/backend/media-proxy.js
 function secureUrl(url) {
   return url.protocol === 'https:' && !url.port && !url.username && !url.password;
@@ -298,12 +305,14 @@ function mediaStream(body, signal, maxBytes, release, size) {
         const { done, value } = await reader.read();
         if (!active) return;
         if (done) {
+          if (size !== null && total !== size) throw new RangeError('文件传输不完整');
           close();
           c.close();
           return;
         }
         total += value.byteLength;
         if (total > maxBytes) throw new RangeError('文件超过下载上限');
+        if (size !== null && total > size) throw new RangeError('文件长度不符');
         c.enqueue(value);
       } catch (error) {
         if (!active) return;
@@ -362,8 +371,15 @@ async function proxyMedia(request, url, {
     if (![200, 206].includes(response.status) || (!isHead && !response.body)) {
       return json({ ok: false, error: '下载失败（HTTP ' + response.status + '）' }, 502);
     }
-    const length = Number(source.get('content-length'));
-    if (length > maxBytes) return json({ ok: false, error: '文件超过下载上限' }, 413);
+    if (response.status === 206 && !validMediaPart(response, request)) {
+      return json({ ok: false, error: '下载分段无效，请重新下载' }, 502);
+    }
+    const rawLength = source.get('content-length');
+    const length = rawLength === null ? null : Number(rawLength);
+    if (length !== null && (!/^\d+$/.test(rawLength) || !Number.isSafeInteger(length))) {
+      return json({ ok: false, error: '文件长度无效' }, 502);
+    }
+    if (length !== null && length > maxBytes) return json({ ok: false, error: '文件超过下载上限' }, 413);
     const type = source.get('content-type') || '';
     const h = new Headers({
       'Content-Type': /^(?:video|audio|image)\/[a-z0-9.+-]+(?:\s*;|$)/i.test(type) && !/svg/i.test(type)
@@ -379,8 +395,8 @@ async function proxyMedia(request, url, {
       }
     }
     if (response.status === 206) {
-      if (source.has('content-range')) h.set('Content-Range', source.get('content-range'));
-      if (identity) h.set('Accept-Ranges', 'bytes');
+      h.set('Content-Range', source.get('content-range'));
+      h.set('Accept-Ranges', 'bytes');
     }
     if (disposition) h.set('Content-Disposition', contentDisposition(disposition, url.searchParams.get('filename') || filename));
     const body = isHead ? null : mediaStream(response.body, signal, maxBytes, lease?.release, identity ? length : null);
@@ -868,13 +884,39 @@ async function handleParse(request, env, ctx, reqUrl, body) {
 }
 
 // ---------- 配额查询 ----------
-async function handleQuota(request, env) {
-  const used = await rateUsed(env, 'kuaishou', clientIp(request));
-  if (used === null) return json({ok:false,error:RL_BUSY.msg},503);
-  return json(christmasUnlimited(rlDate())
-    ? { ok: true, limited: false, unlimited: true, limit: null, used, remaining: null }
-    : { ok: true, limited: true, limit: RL_DAILY_LIMIT, used, remaining: Math.max(0, RL_DAILY_LIMIT - used) });
+// BEGIN shared/backend/quota.js
+async function rateUsed(env, site, rawIp, day = rlDate()) {
+  const ip = ipLimitKey(rawIp);
+  if (!ip) return null;
+  const db = env && env.PARSE_DB;
+  if (db && typeof db.prepare === 'function') {
+    try {
+      const cur = await withTimeout(db.prepare('SELECT n FROM rate_counter WHERE k = ?').bind(site + ':' + ip + ':' + day).first(), RL_TIMEOUT_MS);
+      return Number(cur && cur.n) || 0;
+    } catch {}
+  }
+  return null; // Unknown quota must not look like a fresh allowance.
 }
+
+async function handleParseQuota(request, env, site) {
+  const ip = request.headers.get('cf-connecting-ip') || '';
+  let day = rlDate();
+  let used = await rateUsed(env, site, ip, day);
+  // A D1 read can straddle Beijing midnight. Do not pair yesterday's count
+  // with today's allowance, especially when the holiday ends.
+  const current = rlDate();
+  if (used !== null && day !== current) {
+    day = current;
+    used = await rateUsed(env, site, ip, day);
+  }
+  if (used === null) return json({ ok: false, error: RL_BUSY.msg }, 503);
+  const unlimited = christmasUnlimited(day);
+  const flags = site === 'kuaishou' ? { limited: !unlimited } : {};
+  return json(unlimited
+    ? { ok: true, ...flags, unlimited: true, limit: null, used, remaining: null }
+    : { ok: true, ...flags, limit: RL_DAILY_LIMIT, used, remaining: Math.max(0, RL_DAILY_LIMIT - used) });
+}
+// END shared/backend/quota.js
 
 // ---------- 媒体下载代理 ----------
 function handleDl(request, url) {
@@ -1023,10 +1065,6 @@ function plPreviewResponse() {
   const msg = '预览环境不提供解析，请到正式站使用';
   return plJson({ ok: false, code: -1, error: msg, msg }, 403);
 }
-function plWithTimeout(p, ms) {
-  let t;
-  return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), ms); })]).finally(() => clearTimeout(t));
-}
 function createParseLog(site, opts) {
   opts = opts || {};
   const now = opts.now || (() => Date.now());
@@ -1039,7 +1077,7 @@ function createParseLog(site, opts) {
     if (cache.pending) return cache.pending;
     cache.pending = (async () => {
       try {
-        const r = await plWithTimeout(db.prepare('SELECT type, value FROM blocklist LIMIT 5000').all(), PL_BLOCK_TIMEOUT_MS);
+        const r = await withTimeout(db.prepare('SELECT type, value FROM blocklist LIMIT 5000').all(), PL_BLOCK_TIMEOUT_MS);
         const set = new Set();
         for (const x of (r && r.results) || []) set.add(String(x.type) + ':' + String(x.value));
         cache.set = set;
@@ -1079,11 +1117,11 @@ function createParseLog(site, opts) {
       try {
         const vals = [row.ts, site, row.url, row.ok ? 1 : 0, row.status, row.reason, row.ip, row.country, row.region, row.city, row.device, row.fp, row.ua];
         const meta = row.meta;
-        const legacy = () => plWithTimeout(
+        const legacy = () => withTimeout(
           db.prepare('INSERT INTO parse_log (' + PL_COLS + ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(...vals).run(), PL_WRITE_TIMEOUT_MS);
         if (!meta || !(meta.cover || meta.title || meta.media) || now() - noMetaAt < PL_NOCOL_RETRY_MS) { await legacy(); return; }
         try {
-          await plWithTimeout(
+          await withTimeout(
             db.prepare('INSERT INTO parse_log (' + PL_COLS + ', cover, title, media) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
               .bind(...vals, meta.cover, meta.title, meta.media).run(),
             PL_WRITE_TIMEOUT_MS);
@@ -1179,6 +1217,77 @@ const pl = createParseLog('kuaishou', { valid: text => {
 } });
 
 // ==== live-chat v1 BEGIN ====
+// BEGIN shared chat range
+// Keep in sync with alljiexi/lib/chat-range.js. Resolve a single range
+// against metadata before get(), including suffixes larger than the file.
+function resolveRange(header, size) {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header);
+  if (!match || !size || !(match[1] || match[2])) return null;
+  const offset = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+  return offset <= end ? { offset, length: end - offset + 1 } : null;
+}
+
+// Keep Content-Length available to R2 and HTTP without buffering the payload.
+function exactLength(body, length) {
+  if (typeof FixedLengthStream !== 'undefined') return body.pipeThrough(new FixedLengthStream(length));
+  let remaining = length;
+  return body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      remaining -= chunk.byteLength;
+      if (remaining < 0) throw new RangeError('Oversized body');
+      controller.enqueue(chunk);
+    },
+    flush() { if (remaining) throw new RangeError('Incomplete body'); },
+  }));
+}
+
+async function readChatFile(bucket, key, header) {
+  let obj;
+  try {
+    let range, size;
+    if (header !== null) {
+      const meta = await bucket.head(key);
+      if (!meta) return new Response('文件不存在', { status: 404 });
+      size = meta.size;
+      if (!Number.isSafeInteger(size) || size < 0) throw new Error('Invalid size');
+      range = resolveRange(header, size);
+      if (!range) return new Response(null, { status: 416, headers: {
+        'Content-Range': 'bytes */' + size, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store',
+      } });
+    }
+    obj = await bucket.get(key, range ? { range } : undefined);
+    if (!obj) return new Response('文件不存在', { status: 404 });
+    if (!obj.body || !Number.isSafeInteger(obj.size) || obj.size < 0) throw new Error('Invalid object');
+    // R2 can populate obj.range on an ordinary full GET. Only a client Range
+    // request should select the partial-response path in fileResponse().
+    if (!range) return { body: obj.body, size: obj.size, httpMetadata: obj.httpMetadata };
+    if (size !== obj.size || obj.range?.offset !== range.offset || obj.range?.length !== range.length ||
+        range.length > 20 * 1024 * 1024) throw new Error('Unexpected range');
+    // Reject bad in-memory objects up front. Stream R2/gateway bodies with
+    // backpressure, enforcing the range length without a second 20 MiB copy.
+    let body = obj.body;
+    if (typeof body.pipeTo === 'function') {
+      body = exactLength(body, range.length);
+    } else if ((body.byteLength ?? body.size) !== range.length) throw new Error('Incomplete range');
+    return { body, range, size, httpMetadata: obj.httpMetadata };
+  } catch {
+    if (obj?.body?.cancel && !obj.body.locked) obj.body.cancel().catch(() => {});
+    return new Response('附件读取失败', { status: 503, headers: { 'Cache-Control': 'no-store' } });
+  }
+}
+
+function fileResponse(obj, headers) {
+  const { range, size } = obj;
+  if (range) {
+    const { offset, length } = range;
+    headers.set('Content-Range', 'bytes ' + offset + '-' + (offset + length - 1) + '/' + size);
+  }
+  headers.set('Content-Length', String(range ? range.length : size));
+  return new Response(obj.body, { status: range ? 206 : 200, headers });
+}
+// END shared chat range
+
 function createLiveChat(site, opts = {}) {
   const SAFE_SITE = /^[a-z0-9_-]{1,32}$/.test(String(site || '')) ? String(site) : 'other';
   const TYPE_TO_EXT = {
@@ -1759,17 +1868,8 @@ function createLiveChat(site, opts = {}) {
     if (!m || m[1] !== sid || key.includes('..')) return new Response('参数错误', { status: 400 });
     const auth = await authSession(db, sid, token);
     if (!auth.ok || !auth.exists) return new Response('无权访问', { status: 403 });
-    let range = null;
-    const rm = (request.headers.get('Range') || '').match(/^bytes=(\d*)-(\d*)$/);
-    if (rm && (rm[1] || rm[2])) {
-      if (rm[1]) { range = { offset: Number(rm[1]) }; if (rm[2]) range.length = Number(rm[2]) - Number(rm[1]) + 1; }
-      else range = { suffix: Number(rm[2]) };
-      if (range.length !== undefined && !(range.length > 0)) range = null;
-    }
-    let obj;
-    try { obj = await env.FEEDBACK_BUCKET.get(key, range ? { range } : undefined); }
-    catch { range = null; obj = await env.FEEDBACK_BUCKET.get(key); }
-    if (!obj) return new Response('文件不存在', { status: 404 });
+    const obj = await readChatFile(env.FEEDBACK_BUCKET, key, request.headers.get('Range'));
+    if (obj instanceof Response) return obj;
     const type = lcNormType(obj.httpMetadata && obj.httpMetadata.contentType);
     const h = new Headers({
       'Accept-Ranges': 'bytes',
@@ -1785,18 +1885,7 @@ function createLiveChat(site, opts = {}) {
       h.set('Content-Type', 'application/octet-stream');
       h.set('Content-Disposition', 'attachment; filename="file.bin"');
     }
-    let status = 200;
-    if (range && obj.range && obj.size) {
-      const r = obj.range;
-      const start = r.suffix !== undefined ? Math.max(0, obj.size - r.suffix) : (r.offset || 0);
-      const len = r.suffix !== undefined ? obj.size - start : (r.length !== undefined ? r.length : obj.size - start);
-      const end = Math.min(obj.size - 1, start + len - 1);
-      if (start >= obj.size) return new Response('范围无效', { status: 416, headers: { 'Content-Range': 'bytes */' + obj.size } });
-      status = 206;
-      h.set('Content-Range', 'bytes ' + start + '-' + end + '/' + obj.size);
-      h.set('Content-Length', String(end - start + 1));
-    } else if (obj.size) h.set('Content-Length', String(obj.size));
-    return new Response(obj.body, { status, headers: h });
+    return fileResponse(obj, h);
   }
 
   async function handle(request, env, ctx) {
@@ -1820,7 +1909,7 @@ const app = {
     const chatResp = await liveChat.handle(request, env, ctx);
     if (chatResp) return chatResp;
     if (url.pathname === '/api/parse') return parseRoute(request, env, ctx, url);
-    if (url.pathname === '/api/quota' && request.method === 'GET') return handleQuota(request, env);
+    if (url.pathname === '/api/quota' && request.method === 'GET') return handleParseQuota(request, env, 'kuaishou');
     if (url.pathname === '/api/dl' && (request.method === 'GET' || request.method === 'HEAD')) return pl.guard(request, env, ctx, () => handleDl(request, url));
     // 公钥用于页面渲染，服务端仍按 turnstileGate 校验。
     if (url.pathname === '/api/turnstile-key')
